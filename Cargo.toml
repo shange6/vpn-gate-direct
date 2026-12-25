@@ -1,0 +1,25 @@
+[package]
+name = "vpn-gate-direct"
+description = "Standalone direct VPN Gate catalogue, local verification and proxy client"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+license = "MIT"
+
+[dependencies]
+async-trait = "0.1.89"
+tokio = { version = "1.47.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7.16", features = ["rt"] }
+ts_netstack_smoltcp = { version = "=0.7.1", features = ["std", "tokio"] }
+# Kept as git+path dependencies so this project builds standalone from any
+# checkout. Override locally with `.cargo/config.toml` if working offline.
+usque-core = { git = "https://github.com/shange6/usque-app.git", branch = "feat/vpngate-local-probe", path = "crates/usque-core" }
+usque-openvpn = { git = "https://github.com/shange6/usque-app.git", branch = "feat/vpngate-local-probe", path = "crates/usque-openvpn" }
+
+[patch.crates-io]
+smoltcp = { git = "https://github.com/shange6/usque-app.git", branch = "feat/vpngate-local-probe", path = "third_party/smoltcp-0.14.0" }
+ts_netstack_smoltcp = { git = "https://github.com/shange6/usque-app.git", branch = "feat/vpngate-local-probe", path = "third_party/ts_netstack_smoltcp-0.7.1" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
