@@ -12,12 +12,12 @@ use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use ts_netstack_smoltcp::{
-    CreateSocket, NetstackControl,
-    netcore::{Channel, Config, HasChannel},
+    CreateSocket,
+    netcore::{Channel, Config, HasChannel, NetstackControl},
     piped,
 };
 use usque_core::vpngate::{CatalogueStore, Selection};
-use usque_openvpn::{Event, Input, NetworkConfig, Session};
+use usque_openvpn::{Event, NetworkConfig, Session};
 
 const OPENVPN_FRAME_MAX: usize = u16::MAX as usize;
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -114,7 +114,7 @@ impl DirectGate {
                             if let Some(tx) = net_tx.take() {
                                 let mut stack_config = Config::default();
                                 stack_config.mtu = config.mtu as usize;
-                                let (mut stack, mut pipe) = piped(stack_config);
+                                let (stack, pipe) = piped(stack_config);
                                 let channel = stack.command_channel();
                                 let _stack_task = stack.spawn_tokio();
                                 pipe_tx = Some(pipe.tx);

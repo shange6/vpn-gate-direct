@@ -9,7 +9,8 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use usque_core::vpngate::{
-    LOCAL_PROBE_TARGET, ListQuery, ListSort, LocalProbeOutcome, Selection, ServerSummary,
+    LOCAL_PROBE_TARGET, ListQuery, ListSort, LocalProbeOutcome, LocalProbeProgress, Selection,
+    ServerSummary,
 };
 
 use crate::proxy::ProxyServer;
@@ -61,21 +62,19 @@ fn collect_all(
 }
 
 fn print_help() {
-    println!(
-        "vpn-gate-direct (direct VPN Gate catalogue, local tunnel verification, proxy)\n\
-         \n\
-         Usage:\n\
-           refresh                          Fetch and validate the VPN Gate directory\n\
-           list [--country CC] [--limit N] [--verified]\n\
-                                             List supported nodes (--verified: local only)\n\
-           probe [--target 10..100] [--country CC]\n\
-                                             Verify nodes with a real direct tunnel\n\
-           select <server_id>               Export the selected node's OpenVPN config\n\
-           serve <server_id> [--http ADDR] [--socks5 ADDR]\n\
-                                             Start HTTP CONNECT and SOCKS5 proxies\n\
-         \n\
-         Cache: VPN_GATE_DIRECT_CACHE or %LOCALAPPDATA%/vpn-gate-direct"
-    );
+    println!("vpn-gate-direct (direct VPN Gate catalogue, local tunnel verification, proxy)");
+    println!();
+    println!("Usage:");
+    println!("  refresh                          Fetch and validate the VPN Gate directory");
+    println!("  list [--country CC] [--limit N] [--verified]");
+    println!("                                    List supported nodes (--verified: local only)");
+    println!("  probe [--target 10..100] [--country CC]");
+    println!("                                    Verify nodes with a real direct tunnel");
+    println!("  select <server_id>               Export the selected node's OpenVPN config");
+    println!("  serve <server_id> [--http ADDR] [--socks5 ADDR]");
+    println!("                                    Start HTTP CONNECT and SOCKS5 proxies");
+    println!();
+    println!("Cache: VPN_GATE_DIRECT_CACHE or %LOCALAPPDATA%/vpn-gate-direct");
 }
 
 async fn run_refresh(catalog: &catalog::Catalogue) -> Result<(), Box<dyn std::error::Error>> {
@@ -153,7 +152,7 @@ async fn run_probe(
         .collect();
     println!("candidates={}", candidates.len());
 
-    let (progress_tx, mut progress_rx) = watch::channel(Default::default());
+    let (progress_tx, mut progress_rx) = watch::channel(LocalProbeProgress::default());
     let printer = tokio::spawn(async move {
         let mut last = String::new();
         loop {
