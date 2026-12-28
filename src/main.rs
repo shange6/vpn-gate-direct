@@ -75,6 +75,7 @@ fn print_help() {
     println!("                                    Start HTTP CONNECT and SOCKS5 proxies");
     println!();
     println!("Cache: VPN_GATE_DIRECT_CACHE or %LOCALAPPDATA%/vpn-gate-direct");
+    println!("Physical TCP proxy (optional): VPN_GATE_DIRECT_PROXY=http://host:port (HTTP CONNECT)");
 }
 
 async fn run_refresh(catalog: &catalog::Catalogue) -> Result<(), Box<dyn std::error::Error>> {
@@ -154,18 +155,37 @@ async fn run_probe(
 
     let (progress_tx, mut progress_rx) = watch::channel(LocalProbeProgress::default());
     let printer = tokio::spawn(async move {
-        let mut last = String::new();
+        let started = std::time::Instant::now();
+        let mut last_tested = usize::MAX;
+        let mut last_passed = usize::MAX;
+        let mut last_skipped_bucket = usize::MAX;
+        let mut last_stage = String::new();
         loop {
             let p = progress_rx.borrow().clone();
-            let line = format!(
-                "stage={} tested={} passed={}/{} skipped={}",
-                p.stage, p.tested, p.passed, p.target, p.skipped
-            );
-            if line != last {
-                println!("{line}");
-                last = line;
+            let skipped_bucket = p.skipped / 50;
+            let final_stage = matches!(p.stage.as_str(), "complete" | "cancelled" | "failed");
+            if final_stage
+                || p.tested != last_tested
+                || p.passed != last_passed
+                || skipped_bucket != last_skipped_bucket
+                || p.stage != last_stage
+            {
+                println!(
+                    "PROGRESS stage={} tested={} passed={}/{} skipped={} elapsed={}s",
+                    p.stage,
+                    p.tested,
+                    p.passed,
+                    p.target,
+                    p.skipped,
+                    started.elapsed().as_secs()
+                );
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                last_tested = p.tested;
+                last_passed = p.passed;
+                last_skipped_bucket = skipped_bucket;
+                last_stage = p.stage.clone();
             }
-            if matches!(p.stage.as_str(), "complete" | "cancelled" | "failed") {
+            if final_stage {
                 break;
             }
             if progress_rx.changed().await.is_err() {
@@ -176,7 +196,7 @@ async fn run_probe(
 
     let store = catalog.store();
     let run = probe::probe_direct(
-        store,
+        catalog,
         candidates,
         target,
         &CancellationToken::new(),
@@ -185,10 +205,22 @@ async fn run_probe(
     .await;
     let _ = printer.await;
 
+    let mut by_stage: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for (server, outcome) in &run.results {
         store.record_local_probe(server, outcome)?;
-        if let LocalProbeOutcome::Verified { https_ms } = outcome {
-            println!("PASS {} {} {}ms", server.id, server.ip, https_ms);
+        match outcome {
+            LocalProbeOutcome::Verified { https_ms } => {
+                println!("PASS {} {} {}ms", server.id, server.ip, https_ms);
+            }
+            LocalProbeOutcome::Failed { stage } => {
+                *by_stage.entry(format!("fail:{stage}")).or_default() += 1;
+            }
+            LocalProbeOutcome::Skipped { reason } => {
+                *by_stage.entry(format!("skip:{reason}")).or_default() += 1;
+            }
+            LocalProbeOutcome::Environment { stage } => {
+                *by_stage.entry(format!("env:{stage}")).or_default() += 1;
+            }
         }
     }
     println!(
@@ -198,10 +230,20 @@ async fn run_probe(
         run.skipped,
         run.exhausted
     );
+    if !by_stage.is_empty() {
+        println!(
+            "breakdown: {}",
+            by_stage
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
     Ok(())
 }
 
-fn run_select(
+async fn run_select(
     catalog: &catalog::Catalogue,
     cache: &Path,
     server_id: &str,
@@ -215,7 +257,9 @@ fn run_select(
         server_id: server.id.clone(),
         config_sha256: server.config_sha256.clone(),
     };
-    let (summary, profile) = catalog.store().load_selection(&selection)?;
+    let (summary, profile) = catalog
+        .profile(&selection, &CancellationToken::new())
+        .await?;
     let out = cache.join("selected.ovpn");
     std::fs::write(&out, profile.content())?;
     println!("selected: {} {} {:?}", summary.id, summary.ip, profile.protocol);
@@ -241,7 +285,10 @@ async fn run_serve(
         server_id: server.id.clone(),
         config_sha256: server.config_sha256.clone(),
     };
-    let gate = Arc::new(DirectGate::connect(catalog.store(), &selection).await?);
+    let (_, profile) = catalog
+        .profile(&selection, &CancellationToken::new())
+        .await?;
+    let gate = Arc::new(DirectGate::connect(profile).await?);
     println!(
         "connected: {} {} ipv4={} mtu={} dns={:?}",
         server.id, server.ip, gate.ipv4, gate.mtu, gate.dns
@@ -285,7 +332,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 print_help();
                 return Ok(());
             };
-            run_select(&catalog, &cache, id)?;
+            run_select(&catalog, &cache, id).await?;
         }
         "serve" => run_serve(&catalog, &args).await?,
         _ => print_help(),

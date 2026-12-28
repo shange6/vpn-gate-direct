@@ -8,7 +8,8 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 use usque_core::vpngate::{
     CatalogueHttp, CatalogueStore, DirectCatalogueHttp, DirectoryDownloader, DirectoryError,
-    DownloadProgress, ListQuery, ServerList, WarpCatalogueSource,
+    DownloadProgress, ListQuery, PreparedProfile, Selection, ServerList, ServerSummary,
+    WarpCatalogueSource,
 };
 
 /// The standalone client has no WARP fallback. When direct acquisition fails,
@@ -25,16 +26,20 @@ impl WarpCatalogueSource for NoTunnelFallback {
     }
 }
 
+#[derive(Clone)]
 pub struct Catalogue {
     store: CatalogueStore,
-    downloader: DirectoryDownloader,
+    downloader: Arc<DirectoryDownloader>,
 }
 
 impl Catalogue {
     pub fn new(cache_dir: &Path) -> Self {
         let store = CatalogueStore::new(cache_dir);
         let downloader = DirectoryDownloader::new(store.clone());
-        Self { store, downloader }
+        Self {
+            store,
+            downloader: Arc::new(downloader),
+        }
     }
 
     pub fn store(&self) -> &CatalogueStore {
@@ -50,5 +55,18 @@ impl Catalogue {
 
     pub fn list(&self, query: &ListQuery) -> Result<ServerList, DirectoryError> {
         self.store.list(query)
+    }
+
+    /// Resolve one node's OpenVPN profile on demand from the pinned pool config,
+    /// with SHA-256 validation and local caching. No WARP underlay.
+    pub async fn profile(
+        &self,
+        selection: &Selection,
+        cancel: &CancellationToken,
+    ) -> Result<(ServerSummary, PreparedProfile), DirectoryError> {
+        let primary: Arc<dyn CatalogueHttp> = Arc::new(DirectCatalogueHttp::new()?);
+        self.downloader
+            .probe_profile(selection, primary, &NoTunnelFallback, cancel)
+            .await
     }
 }
