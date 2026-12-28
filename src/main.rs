@@ -75,7 +75,8 @@ fn print_help() {
     println!("                                    Start HTTP CONNECT and SOCKS5 proxies");
     println!();
     println!("Cache: VPN_GATE_DIRECT_CACHE or %LOCALAPPDATA%/vpn-gate-direct");
-    println!("Physical TCP proxy (optional): VPN_GATE_DIRECT_PROXY=http://host:port (HTTP CONNECT)");
+    println!("Info HTTP(S) proxy (optional): VPN_GATE_DIRECT_HTTP_PROXY=http://host:port (directory + .ovpn only)");
+    println!("Tunnel stays direct; opt-in tunnel proxy: VPN_GATE_DIRECT_TUNNEL_PROXY=http://host:port");
 }
 
 async fn run_refresh(catalog: &catalog::Catalogue) -> Result<(), Box<dyn std::error::Error>> {

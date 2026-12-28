@@ -22,12 +22,15 @@ use usque_openvpn::{Event, NetworkConfig, Session};
 const OPENVPN_FRAME_MAX: usize = u16::MAX as usize;
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Open the physical TCP socket to the OpenVPN endpoint. When
-/// `VPN_GATE_DIRECT_PROXY` is set (http://host:port), tunnel the TCP socket
-/// through an HTTP CONNECT proxy; this is still a direct OpenVPN tunnel,
-/// without WARP encryption underneath.
+/// Open the physical TCP socket to the OpenVPN endpoint. Information
+/// (catalogue and `.ovpn` profile) may be fetched through an HTTP proxy, but
+/// the tunnel itself connects directly to the node by default. Only an
+/// explicit `VPN_GATE_DIRECT_TUNNEL_PROXY=http://host:port` overrides this.
 async fn open_physical(remote: SocketAddr) -> Result<TcpStream, String> {
-    let Some(proxy) = std::env::var("VPN_GATE_DIRECT_PROXY").ok().filter(|s| !s.is_empty()) else {
+    let Some(proxy) = std::env::var("VPN_GATE_DIRECT_TUNNEL_PROXY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    else {
         return TcpStream::connect(remote)
             .await
             .map_err(|e| format!("connect {remote}: {e}"));

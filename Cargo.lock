@@ -1911,6 +1911,7 @@ name = "vpn-gate-direct"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "reqwest",
  "tokio",
  "tokio-util",
  "ts_netstack_smoltcp",
