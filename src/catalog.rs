@@ -106,35 +106,23 @@ fn request_error(error: reqwest::Error) -> DirectoryError {
     }
 }
 
-/// Resolve the proxy used only for catalogue/profile HTTP(S) downloads.
-/// `VPN_GATE_DIRECT_HTTP_PROXY` is preferred; `VPN_GATE_DIRECT_PROXY` is kept
-/// as a backwards-compatible alias. The physical OpenVPN tunnel never uses it.
-fn info_proxy() -> Option<String> {
-    ["VPN_GATE_DIRECT_HTTP_PROXY", "VPN_GATE_DIRECT_PROXY"]
-        .into_iter()
-        .find_map(|key| std::env::var(key).ok().filter(|s| !s.trim().is_empty()))
-}
-
-fn info_http() -> Result<Arc<dyn CatalogueHttp>, DirectoryError> {
-    match info_proxy() {
-        Some(proxy) => Ok(Arc::new(ProxyCatalogueHttp::new(proxy.trim())?)),
-        None => Ok(Arc::new(DirectCatalogueHttp::new()?)),
-    }
-}
-
 #[derive(Clone)]
 pub struct Catalogue {
     store: CatalogueStore,
     downloader: Arc<DirectoryDownloader>,
+    info_proxy: Option<String>,
 }
 
 impl Catalogue {
-    pub fn new(cache_dir: &Path) -> Self {
+    /// `info_proxy` applies only to catalogue and `.ovpn` HTTP(S) downloads;
+    /// the OpenVPN tunnel itself never uses it.
+    pub fn new(cache_dir: &Path, info_proxy: Option<String>) -> Self {
         let store = CatalogueStore::new(cache_dir);
         let downloader = DirectoryDownloader::new(store.clone());
         Self {
             store,
             downloader: Arc::new(downloader),
+            info_proxy,
         }
     }
 
@@ -142,8 +130,20 @@ impl Catalogue {
         &self.store
     }
 
+    fn info_http(&self) -> Result<Arc<dyn CatalogueHttp>, DirectoryError> {
+        match self
+            .info_proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(proxy) => Ok(Arc::new(ProxyCatalogueHttp::new(proxy)?)),
+            None => Ok(Arc::new(DirectCatalogueHttp::new()?)),
+        }
+    }
+
     pub async fn refresh(&self) -> Result<DownloadProgress, DirectoryError> {
-        let primary = info_http()?;
+        let primary = self.info_http()?;
         self.downloader
             .refresh(primary, &NoTunnelFallback, &CancellationToken::new())
             .await
@@ -160,7 +160,7 @@ impl Catalogue {
         selection: &Selection,
         cancel: &CancellationToken,
     ) -> Result<(ServerSummary, PreparedProfile), DirectoryError> {
-        let primary = info_http()?;
+        let primary = self.info_http()?;
         self.downloader
             .probe_profile(selection, primary, &NoTunnelFallback, cancel)
             .await

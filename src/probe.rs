@@ -4,7 +4,6 @@
 //! Difference from the original app: no WARP underlay, and no HTTPS 204
 //! application-layer check yet (connecting to 1.1.1.1:443 proves the tunnel
 //! carries TCP end-to-end, not TLS certificate validation).
-use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,12 +21,16 @@ use crate::tunnel::DirectGate;
 
 const TUNNEL_CHECK_TARGET: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443);
 
+pub type ResultSink = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub async fn probe_direct(
     catalog: &Catalogue,
     candidates: Vec<ServerSummary>,
     requested_target: u32,
     cancel: &CancellationToken,
     progress: &watch::Sender<LocalProbeProgress>,
+    tunnel_proxy: Option<String>,
+    on_result: Option<ResultSink>,
 ) -> LocalProbeRun {
     let target = normalize_local_probe_target(requested_target);
     progress.send_replace(LocalProbeProgress {
@@ -49,6 +52,8 @@ pub async fn probe_direct(
         move |server, probe_cancel| {
             let catalog = catalog.clone();
             let seq = seq.clone();
+            let tunnel_proxy = tunnel_proxy.clone();
+            let on_result = on_result.clone();
             async move {
                 let n = seq.fetch_add(1, Ordering::Relaxed) + 1;
                 let started = Instant::now();
@@ -66,7 +71,7 @@ pub async fn probe_direct(
                     }
                     let gate = tokio::select! {
                         _ = probe_cancel.cancelled() => return LocalProbeOutcome::skipped("cancelled"),
-                        result = DirectGate::connect(profile) => match result {
+                        result = DirectGate::connect(profile, tunnel_proxy) => match result {
                             Ok(gate) => gate,
                             Err(_) => return LocalProbeOutcome::failed("openvpn_handshake"),
                         },
@@ -92,14 +97,16 @@ pub async fn probe_direct(
                     LocalProbeOutcome::Skipped { reason } => format!("SKIP {reason}"),
                     LocalProbeOutcome::Environment { stage } => format!("ENV {stage}"),
                 };
-                println!(
+                let line = format!(
                     "RESULT #{n:<4} {detail:<32} {} {} {} elapsed={elapsed}ms total={}ms",
                     server.id,
                     server.ip,
                     server.country_code.as_deref().unwrap_or("--"),
                     run_started.elapsed().as_millis()
                 );
-                let _ = std::io::stdout().flush();
+                if let Some(sink) = &on_result {
+                    sink(&line);
+                }
                 outcome
             }
         },

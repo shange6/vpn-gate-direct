@@ -1,32 +1,18 @@
-mod catalog;
-mod probe;
-mod proxy;
-mod tunnel;
-
-use std::path::{Path, PathBuf};
+//! CLI entry point. Shares its core with `vpn-gate-direct-gui`.
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use usque_core::vpngate::{
-    LOCAL_PROBE_TARGET, ListQuery, ListSort, LocalProbeOutcome, LocalProbeProgress, Selection,
-    ServerSummary,
+    LOCAL_PROBE_TARGET, ListQuery, ListSort, LocalProbeOutcome, LocalProbeProgress,
 };
-
-use crate::proxy::ProxyServer;
-use crate::tunnel::DirectGate;
-
-fn cache_dir() -> PathBuf {
-    std::env::var_os("VPN_GATE_DIRECT_CACHE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let base = std::env::var_os("LOCALAPPDATA")
-                .or_else(|| std::env::var_os("XDG_DATA_HOME"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("."));
-            base.join("vpn-gate-direct")
-        })
-}
+use vpn_gate_direct::catalog::Catalogue;
+use vpn_gate_direct::{
+    DEFAULT_HTTP_ADDR, DEFAULT_SOCKS5_ADDR, Serving, cache_dir, collect_all, env_info_proxy,
+    env_tunnel_proxy, probe,
+};
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
     args.iter()
@@ -37,28 +23,6 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
-}
-
-/// The core list API caps one page at 100 rows; walk offsets for full runs.
-fn collect_all(
-    catalog: &catalog::Catalogue,
-    query: &ListQuery,
-) -> Result<Vec<ServerSummary>, Box<dyn std::error::Error>> {
-    let mut all = Vec::new();
-    loop {
-        let mut page = query.clone();
-        page.offset = all.len();
-        page.limit = 100;
-        let list = catalog.list(&page)?;
-        if list.servers.is_empty() {
-            break;
-        }
-        all.extend(list.servers);
-        if all.len() >= list.total {
-            break;
-        }
-    }
-    Ok(all)
 }
 
 fn print_help() {
@@ -79,7 +43,7 @@ fn print_help() {
     println!("Tunnel stays direct; opt-in tunnel proxy: VPN_GATE_DIRECT_TUNNEL_PROXY=http://host:port");
 }
 
-async fn run_refresh(catalog: &catalog::Catalogue) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_refresh(catalog: &Catalogue) -> Result<(), Box<dyn std::error::Error>> {
     let progress = catalog.refresh().await?;
     let list = catalog.list(&ListQuery::default())?;
     println!("stage={:?}", progress.stage);
@@ -92,7 +56,7 @@ async fn run_refresh(catalog: &catalog::Catalogue) -> Result<(), Box<dyn std::er
 }
 
 async fn run_list(
-    catalog: &catalog::Catalogue,
+    catalog: &Catalogue,
     args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let verified = has_flag(args, "--verified");
@@ -113,10 +77,7 @@ async fn run_list(
     let list = catalog.list(&query)?;
     println!("total={} shown={}", list.total, list.servers.len());
     for server in &list.servers {
-        let protocol = server
-            .protocol
-            .map(|p| p.as_str())
-            .unwrap_or("unknown");
+        let protocol = server.protocol.map(|p| p.as_str()).unwrap_or("unknown");
         let local_ms = server
             .pool
             .as_ref()
@@ -136,7 +97,7 @@ async fn run_list(
 }
 
 async fn run_probe(
-    catalog: &catalog::Catalogue,
+    catalog: &Catalogue,
     args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let target = flag_value(args, "--target")
@@ -196,17 +157,23 @@ async fn run_probe(
     });
 
     let store = catalog.store();
+    let sink: probe::ResultSink = Arc::new(|line| {
+        println!("{line}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    });
     let run = probe::probe_direct(
         catalog,
         candidates,
         target,
         &CancellationToken::new(),
         &progress_tx,
+        env_tunnel_proxy(),
+        Some(sink),
     )
     .await;
     let _ = printer.await;
 
-    let mut by_stage: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut by_stage: BTreeMap<String, usize> = BTreeMap::new();
     for (server, outcome) in &run.results {
         store.record_local_probe(server, outcome)?;
         match outcome {
@@ -245,7 +212,7 @@ async fn run_probe(
 }
 
 async fn run_select(
-    catalog: &catalog::Catalogue,
+    catalog: &Catalogue,
     cache: &Path,
     server_id: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -254,12 +221,14 @@ async fn run_select(
         println!("server not found: {server_id}");
         return Ok(());
     };
-    let selection = Selection {
-        server_id: server.id.clone(),
-        config_sha256: server.config_sha256.clone(),
-    };
     let (summary, profile) = catalog
-        .profile(&selection, &CancellationToken::new())
+        .profile(
+            &usque_core::vpngate::Selection {
+                server_id: server.id.clone(),
+                config_sha256: server.config_sha256.clone(),
+            },
+            &CancellationToken::new(),
+        )
         .await?;
     let out = cache.join("selected.ovpn");
     std::fs::write(&out, profile.content())?;
@@ -270,7 +239,7 @@ async fn run_select(
 }
 
 async fn run_serve(
-    catalog: &catalog::Catalogue,
+    catalog: &Catalogue,
     args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Some(id) = args.get(2) else {
@@ -282,37 +251,24 @@ async fn run_serve(
         println!("server not found: {id}");
         return Ok(());
     };
-    let selection = Selection {
-        server_id: server.id.clone(),
-        config_sha256: server.config_sha256.clone(),
-    };
-    let (_, profile) = catalog
-        .profile(&selection, &CancellationToken::new())
-        .await?;
-    let gate = Arc::new(DirectGate::connect(profile).await?);
-    println!(
-        "connected: {} {} ipv4={} mtu={} dns={:?}",
-        server.id, server.ip, gate.ipv4, gate.mtu, gate.dns
-    );
-
     let http_addr = flag_value(args, "--http")
-        .unwrap_or_else(|| "127.0.0.1:10809".into())
+        .unwrap_or_else(|| DEFAULT_HTTP_ADDR.into())
         .parse()?;
     let socks_addr = flag_value(args, "--socks5")
-        .unwrap_or_else(|| "127.0.0.1:10808".into())
+        .unwrap_or_else(|| DEFAULT_SOCKS5_ADDR.into())
         .parse()?;
-    let cancel = CancellationToken::new();
-    let http = ProxyServer::start(http_addr, gate.clone(), cancel.clone()).await?;
-    let socks = ProxyServer::start(socks_addr, gate.clone(), cancel.clone()).await?;
-    println!("http proxy: {}", http.bind);
-    println!("socks5 proxy: {}", socks.bind);
+    let serving = Serving::start(catalog, server, env_tunnel_proxy(), http_addr, socks_addr).await?;
+    println!(
+        "connected: {} {} ipv4={} mtu={} dns={:?}",
+        serving.server_id, serving.server_ip, serving.ipv4, serving.mtu, serving.dns
+    );
+    println!("http proxy: {}", serving.http_bind);
+    println!("socks5 proxy: {}", serving.socks_bind);
     println!("note: target hostnames are resolved locally (DNS not tunneled yet)");
     println!("press Ctrl+C to stop");
 
     tokio::signal::ctrl_c().await?;
-    http.shutdown().await;
-    socks.shutdown().await;
-    gate.shutdown().await;
+    serving.shutdown().await;
     Ok(())
 }
 
@@ -322,7 +278,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let command = args.get(1).map(String::as_str).unwrap_or("help");
     let cache = cache_dir();
     std::fs::create_dir_all(&cache)?;
-    let catalog = catalog::Catalogue::new(&cache);
+    let catalog = Catalogue::new(&cache, env_info_proxy());
 
     match command {
         "refresh" => run_refresh(&catalog).await?,

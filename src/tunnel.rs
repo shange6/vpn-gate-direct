@@ -26,11 +26,11 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 /// (catalogue and `.ovpn` profile) may be fetched through an HTTP proxy, but
 /// the tunnel itself connects directly to the node by default. Only an
 /// explicit `VPN_GATE_DIRECT_TUNNEL_PROXY=http://host:port` overrides this.
-async fn open_physical(remote: SocketAddr) -> Result<TcpStream, String> {
-    let Some(proxy) = std::env::var("VPN_GATE_DIRECT_TUNNEL_PROXY")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-    else {
+async fn open_physical(
+    remote: SocketAddr,
+    tunnel_proxy: Option<&str>,
+) -> Result<TcpStream, String> {
+    let Some(proxy) = tunnel_proxy.map(str::trim).filter(|s| !s.is_empty()) else {
         return TcpStream::connect(remote)
             .await
             .map_err(|e| format!("connect {remote}: {e}"));
@@ -88,7 +88,10 @@ pub struct DirectGate {
 }
 
 impl DirectGate {
-    pub async fn connect(profile: PreparedProfile) -> Result<Self, String> {
+    pub async fn connect(
+        profile: PreparedProfile,
+        tunnel_proxy: Option<String>,
+    ) -> Result<Self, String> {
         let remote = profile.remote;
         let mut session = Session::start(profile.content(), remote)
             .map_err(|e| format!("OpenVPN start: {e}"))?;
@@ -120,7 +123,7 @@ impl DirectGate {
                                 eprintln!("ovpn[{g}]: dial");
                             }
                             event_generation.store(g, Ordering::Release);
-                            match open_physical(remote).await {
+                            match open_physical(remote, tunnel_proxy.as_deref()).await {
                                 Ok(stream) => {
                                     if debug {
                                         eprintln!("ovpn[{g}]: physical connected {remote}");

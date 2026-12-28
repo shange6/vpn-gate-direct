@@ -6,8 +6,17 @@ edition = "2024"
 rust-version = "1.97.1"
 license = "MIT"
 
+[[bin]]
+name = "vpn-gate-direct"
+path = "src/main.rs"
+
+[[bin]]
+name = "vpn-gate-direct-gui"
+path = "src/gui_main.rs"
+
 [dependencies]
 async-trait = "0.1.89"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["charset", "http2", "json", "rustls-tls", "socks", "stream"] }
 tokio = { version = "1.47.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.16", features = ["rt"] }
